@@ -1,0 +1,10 @@
+.gradle/
+.fabric/
+build/
+run/
+logs/
+mods/
+.idea/
+*.iml
+*.log
+work/

@@ -1,0 +1,23 @@
+{
+  "required": true,
+  "package": "com.oliver.lithotheca.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": [
+    "LithothecaPlayerDataMixin",
+    "LithothecaServerNetworkMixin"
+  ],
+  "client": [
+    "LithothecaMouseMixin",
+    "LithothecaKeyboardMixin",
+    "LithothecaClientInputMixin",
+    "LithothecaGuiMixin",
+    "LithothecaHotbarMixin",
+    "LithothecaAxiomHotbarMixin",
+    "LithothecaCreativeScreenMixin",
+    "LithothecaCreativeInventoryListenerMixin",
+    "LithothecaHandledCreativeRackMixin",
+    "LithothecaHandledScreenAccessor",
+    "LithothecaSpriteContentsAccessor"
+  ],
+  "injectors": {"defaultRequire": 1}
+}

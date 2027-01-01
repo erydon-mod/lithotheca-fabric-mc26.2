@@ -1,0 +1,89 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.20.2'
+}
+
+group = maven_group
+version = mod_version
+
+def alternateBuildDir = providers.gradleProperty('lithothecaBuildDir').orNull
+if (alternateBuildDir != null) {
+    layout.buildDirectory.set(file(alternateBuildDir))
+}
+
+base {
+    archivesName = "lithotheca-fabric-mc${minecraft_version}"
+}
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://maven.fabricmc.net/' }
+    maven {
+        url = 'https://api.modrinth.com/maven'
+        content { includeModule 'maven.modrinth', 'modmenu' }
+    }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${minecraft_version}"
+    implementation "net.fabricmc:fabric-loader:${loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
+    compileOnly "maven.modrinth:modmenu:${modmenu_version}"
+    runtimeOnly "maven.modrinth:modmenu:${modmenu_version}"
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2'
+    testImplementation "net.fabricmc:fabric-loader-junit:${loader_version}"
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(25)
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 25
+}
+
+tasks.named('processResources') {
+    inputs.property 'version', project.version
+    from('LICENSE') {
+        into 'META-INF'
+    }
+    filesMatching('fabric.mod.json') {
+        expand version: project.version
+    }
+}
+
+test {
+    useJUnitPlatform()
+    // Exercise the native picker without optional mods. Development clients
+    // and the separate integration worker retain Mod Menu.
+    classpath = classpath.filter { !it.name.startsWith('modmenu-') }
+    // The optional tests read external mod archives or source checkouts. An earlier
+    // run without the fixtures must not count as verification of a new set.
+    def fixtures = providers.environmentVariable('LITHOTHECA_TEST_MODS').orElse('')
+    inputs.property('fixtureDirectory', fixtures)
+    outputs.upToDateWhen { fixtures.get().isEmpty() }
+    outputs.doNotCacheIf('External catalogue fixtures') { !fixtures.get().isEmpty() }
+}
+
+// Axiom includes its own logging classes. Keep them out of the catalogue and
+// inventory test JVM and let Fabric discover the optional mods in a fresh one.
+def testAxiom = providers.environmentVariable('LITHOTHECA_TEST_AXIOM').orNull
+if (testAxiom) {
+    def axiomHooks = tasks.register('testAxiomHooks', Test) {
+        group = 'verification'
+        description = 'Check hotbar mixins with local Axiom dependencies for Minecraft 26.2.'
+        useJUnitPlatform()
+        testClassesDirs = sourceSets.test.output.classesDirs
+        classpath = sourceSets.test.runtimeClasspath
+        filter { includeTestsMatching 'com.oliver.lithotheca.MixinBindingsTest' }
+        def axiomClasspath = files(testAxiom.split(File.pathSeparator))
+        axiomClasspath.each { entry ->
+            if (!entry.isFile()) throw new GradleException("Missing Axiom test dependency: $entry")
+        }
+        inputs.files(axiomClasspath)
+        systemProperty 'fabric.addMods', axiomClasspath.asPath
+        systemProperty 'lithotheca.requireAxiom', 'true'
+    }
+    tasks.named('test') { dependsOn axiomHooks }
+}
