@@ -147,6 +147,7 @@
   "screen.lithotheca.conquest.category.windows_and_doors": "Fenster und Türen",
   "screen.lithotheca.source.conquest": "Conquest Reforged",
   "screen.lithotheca.search": "Diese Ergebnisse durchsuchen…",
+  "screen.lithotheca.clear_search": "Suche löschen",
   "screen.lithotheca.clear_filter": "Filter %s aufheben",
   "screen.lithotheca.hide_duplicates_on": "Duplikate verborgen",
   "screen.lithotheca.hide_duplicates_off": "Duplikate sichtbar",

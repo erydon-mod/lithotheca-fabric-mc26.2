@@ -160,6 +160,13 @@ final class CatalogueClassifier {
                 : String.join(" / ", stones.stream().map(CatalogueClassifier::title).toList());
 
         LinkedHashSet<String> terms = new LinkedHashSet<>(aliases);
+        if (CatalogueItems.isOperatorUtility(id)) {
+            terms.add("hidden blocks operator utilities");
+            if (path.equals("debug_stick")) terms.add("debugstick");
+        } else if (namespace.equals("minecraft") && path.equals("petrified_oak_slab")) {
+            // Absent from the Creative tabs, but available without operator permissions.
+            terms.add("hidden blocks");
+        }
         if (namespace.equals("erydon") && path.startsWith("cover_")) {
             material = firstToken(path, ARCHITECTURAL_FINISHES);
             // The same inventory item supports both finishes through the placed block's finish property.

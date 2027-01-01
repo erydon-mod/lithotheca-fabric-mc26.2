@@ -45,17 +45,19 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Function;
 import java.util.function.ToIntFunction;
 
 public final class LithothecaScreen extends Screen {
     private static final int NORMAL_SLOTS = 9;
     private static final int SLOT_RIM = 3;
     private static final int SCROLLBAR_WIDTH = 10;
+    private static final int FOLLOW_PREVIEW = -1;
     private static final int MENU_ROW = 16;
     private static final int CATEGORY_MENU_ROW = 14;
     private static final int MENU_SEARCH_HEIGHT = 20;
     private static final int BUTTON_HEIGHT = 16;
-    private static final int CLEAR_FILTER_WIDTH = 16;
+    private static final int CLEAR_BUTTON_WIDTH = 16;
     private static final int NAV_GAP = 8;
     private static final int DONE_WIDTH = 48;
     private static final int PROFILES_WIDTH = 65;
@@ -66,9 +68,9 @@ public final class LithothecaScreen extends Screen {
     private static final Set<String> BUILT_IN = Set.of("erydon", "themelios", "daedalon", BotanikosCatalogue.SOURCE, "minecraft", CONQUEST);
     private static final List<String> SURFACE_FINISHES = List.of("honed", "polished", "ganosis", "");
 
-    private enum Mode { MATCH, NEARBY, BROWSE, HOTBAR }
-    private enum Pivot { SHAPES, TEXTURES }
-    private enum Facet {
+    enum Mode { MATCH, NEARBY, BROWSE, HOTBAR }
+    enum Pivot { SHAPES, TEXTURES }
+    enum Facet {
         CATEGORY, MATERIAL, TEXTURE, SHAPE, COLOUR, SOURCE;
 
         String singleValue(CatalogueEntry entry) {
@@ -87,6 +89,14 @@ public final class LithothecaScreen extends Screen {
     private static final List<Facet> PROFILE_FACETS = List.of(Facet.CATEGORY, Facet.MATERIAL, Facet.TEXTURE, Facet.COLOUR, Facet.SOURCE);
     private static final List<Facet> GARDEN_FACETS = List.of(Facet.MATERIAL, Facet.SHAPE, Facet.COLOUR, Facet.SOURCE);
 
+    // Keep only the player's choices between screens. Resolve items against the current catalogue.
+    record View(Mode mode, Pivot pivot, String query, boolean hideDuplicates,
+                Map<Facet, String> filters, Set<Facet> automaticFilters, boolean defaultStatueShape,
+                Identifier textureReference, Identifier preview, int firstResult,
+                Identifier matchId, CollectionParts.PlacedPart placedPart, int hotbarSlot) {}
+
+    private static View lastView;
+
     private final Screen parent;
     private final Map<Facet, String> filters = new EnumMap<>(Facet.class);
     private final Set<Facet> automaticFilters = EnumSet.noneOf(Facet.class);
@@ -104,6 +114,7 @@ public final class LithothecaScreen extends Screen {
 
     private LithothecaTheme theme;
     private EditBox search;
+    private Button clearSearchButton;
     private EditBox facetSearch;
     private LithothecaTheme.Button duplicatesButton;
     private Mode mode = Mode.BROWSE;
@@ -162,17 +173,78 @@ public final class LithothecaScreen extends Screen {
         this.parent = parent;
     }
 
+    public static void forgetView() {
+        lastView = null;
+    }
+
+    private int firstVisibleResult() {
+        return searchDelay > 0 ? 0 : resultRow * gridColumns;
+    }
+
+    View snapshot() {
+        Identifier matchId = switch (mode) {
+            case MATCH -> targetId;
+            case HOTBAR -> hotbarReferenceId;
+            default -> null;
+        };
+        return new View(mode, pivot, query, hideDuplicates, Map.copyOf(filters), Set.copyOf(automaticFilters),
+                defaultStatueShape, textureMatch == null ? null : textureMatch.reference().id(),
+                preview == null ? null : preview.id(), firstVisibleResult(),
+                matchId, mode == Mode.MATCH ? placedPart : CollectionParts.PlacedPart.NONE,
+                mode == Mode.HOTBAR ? hotbarMatchSlot : -1);
+    }
+
+    int restoreView(View view, Function<Identifier, CatalogueEntry> find) {
+        if (view == null) {
+            if (target != null) setMode(Mode.MATCH);
+            return FOLLOW_PREVIEW;
+        }
+        pivot = view.pivot();
+        query = view.query();
+        hideDuplicates = view.hideDuplicates();
+        if (view.mode() == Mode.MATCH && (target == null || !target.id().equals(view.matchId())
+                || !placedPart.equals(view.placedPart()))) {
+            // A different block needs its own automatic filters, even if the last Match was customised.
+            setMode(target == null ? Mode.BROWSE : Mode.MATCH);
+            return FOLLOW_PREVIEW;
+        }
+
+        // A late catalogue update must not replace a restored Browse view with Match.
+        choseMode = true;
+        mode = view.mode();
+        if (mode == Mode.NEARBY) captureNearby();
+        if (mode == Mode.HOTBAR) {
+            hotbarMatchSlot = view.hotbarSlot();
+            hotbarReferenceId = view.matchId();
+            hotbarReference = find.apply(hotbarReferenceId);
+            if (rememberEquippedBlock()) {
+                resetMatchFilters();
+                return FOLLOW_PREVIEW;
+            }
+        }
+        filters.putAll(view.filters());
+        automaticFilters.addAll(view.automaticFilters());
+        defaultStatueShape = view.defaultStatueShape();
+        textureMatch = FamilyTextureMatch.forEntry(find.apply(view.textureReference()));
+        if (textureMatch == null) filters.remove(Facet.MATERIAL, MATCHING_MATERIALS);
+        preview = find.apply(view.preview());
+        refreshInferredScore();
+        refreshMatchingParts();
+        return view.firstResult();
+    }
+
     @Override
     protected void init() {
         theme = new LithothecaTheme(minecraft);
+        int firstResult = firstVisibleResult();
+        layout();
         if (!captured) {
             captured = true;
             catalogue = BlockCatalogue.entries();
             captureTarget();
-            if (target != null) setMode(Mode.MATCH);
+            firstResult = restoreView(lastView, BlockCatalogue::find);
             ClientRack.refresh();
         }
-        layout();
         closeFacet();
         filterButtons.clear();
         clearFilterButtons.clear();
@@ -198,30 +270,13 @@ public final class LithothecaScreen extends Screen {
         int pivotWidth = contentWidth - searchWidth - NAV_GAP;
         for (Mode value : Mode.values()) {
             modeButtons.put(value, addControl(contentLeft, contentWidth, value.ordinal(), Mode.values().length,
-                    navY, modeLabel(value), () -> {
-                        choseMode = true;
-                        setMode(value);
-                    }));
+                    navY, modeLabel(value), () -> selectMode(value)));
         }
         for (Pivot value : Pivot.values()) {
             pivotButtons.put(value, addControl(pivotLeft, pivotWidth, value.ordinal(), Pivot.values().length,
                     searchY, tr(value), () -> setPivot(value)));
         }
-        search = new EditBox(font, contentLeft + 5, searchY + 4,
-                searchWidth - 10, BUTTON_HEIGHT - 5, tr("search"));
-        search.setBordered(false);
-        search.setTextColor(LithothecaTheme.CONTROL_TEXT);
-        search.setHint(tr("search"));
-        search.setTooltip(Tooltip.create(tr("hint.search")));
-        search.setTooltipDelay(java.time.Duration.ofMillis(500));
-        search.setMaxLength(120);
-        search.setValue(query);
-        search.setResponder(value -> {
-            if (!value.equals(query)) preview = null;
-            query = value;
-            searchDelay = 2;
-        });
-        addRenderableWidget(search);
+        addSearchControls(new EditBox(font, contentLeft + 5, searchY + 4, 1, BUTTON_HEIGHT - 5, tr("search")));
         facetSearch = new EditBox(font, 0, 0, 1, 12, tr("find_filter"));
         facetSearch.setBordered(false);
         facetSearch.setTextColor(LithothecaTheme.CONTROL_TEXT);
@@ -243,10 +298,11 @@ public final class LithothecaScreen extends Screen {
             LithothecaTheme.Button filter = addRenderableWidget(theme.new Button(font, contentLeft, filterY,
                     1, BUTTON_HEIGHT, facetLabel(facet), button -> toggleFacet(facet)));
             filterButtons.put(facet, filter);
-            clearFilterButtons.put(facet, addClearFilterButton(facet, contentLeft));
+            clearFilterButtons.put(facet, addClearButton(contentLeft, filterY, tr("clear_filter", facetLabel(facet)),
+                    button -> clearFilter(facet)));
         }
         updateControls();
-        rebuildResults();
+        rebuildResults(firstResult);
     }
 
     private LithothecaTheme.Button addControl(int left, int width, int index, int count, int y, Component label, Runnable pressedAction) {
@@ -256,13 +312,39 @@ public final class LithothecaScreen extends Screen {
         return addRenderableWidget(theme.new Button(font, x, y, buttonWidth, BUTTON_HEIGHT, label, button -> pressedAction.run()));
     }
 
-    private Button addClearFilterButton(Facet facet, int x) {
-        Component label = tr("clear_filter", facetLabel(facet));
-        Button clear = new Button(x, filterY, CLEAR_FILTER_WIDTH, BUTTON_HEIGHT, label,
-                button -> clearFilter(facet), text -> text.get()) {
+    void addSearchControls(EditBox field) {
+        search = addRenderableWidget(field);
+        search.setWidth(searchWidth - 10 - CLEAR_BUTTON_WIDTH);
+        search.setBordered(false);
+        search.setTextColor(LithothecaTheme.CONTROL_TEXT);
+        search.setHint(tr("search"));
+        search.setTooltip(Tooltip.create(tr("hint.search")));
+        search.setTooltipDelay(java.time.Duration.ofMillis(500));
+        search.setMaxLength(120);
+        search.setValue(query);
+        clearSearchButton = addClearButton(contentLeft + searchWidth - CLEAR_BUTTON_WIDTH, searchY,
+                tr("clear_search"), button -> {
+                    search.setValue("");
+                    rebuildResults(0);
+                    setInitialFocus(search);
+                });
+        clearSearchButton.visible = !query.isEmpty();
+        search.setResponder(value -> {
+            if (!value.equals(query)) preview = null;
+            query = value;
+            clearSearchButton.visible = !value.isEmpty();
+            searchDelay = 2;
+        });
+    }
+
+    private Button addClearButton(int x, int y, Component label, Button.OnPress action) {
+        Button clear = new Button(x, y, CLEAR_BUTTON_WIDTH, BUTTON_HEIGHT, label, action, text -> text.get()) {
             @Override
             protected void extractContents(GuiGraphicsExtractor flush, int mouseX, int mouseY, float partialTick) {
-                theme.control(flush, getX(), getY(), width, height, isHovered() || isFocused(), false, active);
+                // The search cross sits inside the field and only needs its own frame on hover or focus.
+                if (this != clearSearchButton || isHovered() || isFocused()) {
+                    theme.control(flush, getX(), getY(), width, height, isHovered() || isFocused(), false, active);
+                }
                 int color = active ? LithothecaTheme.CONTROL_TEXT : 0xffa99c85;
                 int left = getX() + (width - 5) / 2;
                 int top = getY() + (height - 5) / 2;
@@ -355,6 +437,10 @@ public final class LithothecaScreen extends Screen {
     }
 
     private void captureTarget() {
+        targetPosition = null;
+        targetId = null;
+        target = null;
+        placedPart = CollectionParts.PlacedPart.NONE;
         if (minecraft == null || minecraft.level == null || !(minecraft.hitResult instanceof BlockHitResult hit)
                 || hit.getType() != HitResult.Type.BLOCK) return;
         targetPosition = hit.getBlockPos().immutable();
@@ -389,7 +475,20 @@ public final class LithothecaScreen extends Screen {
         nearby = resolved;
     }
 
-    private void setMode(Mode value) {
+    private void selectMode(Mode value) {
+        choseMode = true;
+        if (value == Mode.MATCH) {
+            captureTarget();
+            if (target == null) {
+                if (mode == Mode.MATCH) setMode(Mode.BROWSE);
+                else updateControls();
+                return;
+            }
+        }
+        setMode(value);
+    }
+
+    void setMode(Mode value) {
         mode = value;
         if (mode == Mode.HOTBAR) rememberEquippedBlock();
         if (mode == Mode.NEARBY && nearbyIds == null) captureNearby();
@@ -597,7 +696,7 @@ public final class LithothecaScreen extends Screen {
             int right = index == visibleFacets.size() - 1 ? contentLeft + contentWidth
                     : contentLeft + (index + 1) * columnWidth - 3;
             button.setX(contentLeft + index * columnWidth);
-            clear.setX(right - CLEAR_FILTER_WIDTH);
+            clear.setX(right - CLEAR_BUTTON_WIDTH);
             button.setWidth(Math.max(1, clear.getX() - button.getX() - 2));
             button.selected = filters.containsKey(facet);
             Component name = facetLabel(facet);
@@ -620,6 +719,10 @@ public final class LithothecaScreen extends Screen {
     }
 
     private void rebuildResults() {
+        rebuildResults(FOLLOW_PREVIEW);
+    }
+
+    void rebuildResults(int firstResult) {
         searchDelay = 0;
         resultRow = 0;
         keyboardResult = 0;
@@ -656,7 +759,8 @@ public final class LithothecaScreen extends Screen {
         results = matching;
         if (preview == null || !results.contains(preview)) preview = results.isEmpty() ? null : results.get(0);
         if (preview != null) keyboardResult = results.indexOf(preview);
-        scrollToResult(keyboardResult);
+        if (firstResult == FOLLOW_PREVIEW) scrollToResult(keyboardResult);
+        else resultRow = Math.min(firstResult / gridColumns, maxResultRow());
     }
 
     private boolean inferredMatch() {
@@ -994,7 +1098,7 @@ public final class LithothecaScreen extends Screen {
                 refreshMatchingParts();
                 reconcileFacets();
                 updateControls();
-                rebuildResults();
+                rebuildResults(firstVisibleResult());
             }
         }
         if (searchDelay > 0 && --searchDelay == 0) rebuildResults();
@@ -1008,11 +1112,7 @@ public final class LithothecaScreen extends Screen {
 
     private void refreshColourResults() {
         boolean filteringByColour = filters.containsKey(Facet.COLOUR);
-        if (filteringByColour) {
-            int previousRow = resultRow;
-            rebuildResults();
-            resultRow = Math.min(previousRow, maxResultRow());
-        }
+        if (filteringByColour) rebuildResults(firstVisibleResult());
         if (openFacet != null && (filteringByColour || openFacet == Facet.COLOUR)) {
             List<String> options = facetValues(openFacet);
             if (options.equals(menuOptions)) return;
@@ -1394,8 +1494,9 @@ public final class LithothecaScreen extends Screen {
         boolean wasHolding = !ClientRack.pickerCursor().isEmpty();
         if (wasHolding) ClientRack.discardPickerCursor();
         if (super.mouseClicked(event, doubleClick)) {
-            // Clicking a filter button makes Minecraft focus that button after its callback.
+            // Minecraft focuses the clicked button after its callback.
             if (openFacet != null) setInitialFocus(facetSearch);
+            else if (getFocused() == clearSearchButton) setInitialFocus(search);
             return true;
         }
         if (inside(x, y, contentLeft, searchY, searchWidth, BUTTON_HEIGHT)) {
@@ -1603,7 +1704,10 @@ public final class LithothecaScreen extends Screen {
 
     @Override
     public void onClose() {
-        if (minecraft != null) minecraft.gui.setScreen(parent);
+        if (minecraft != null) {
+            lastView = snapshot();
+            minecraft.gui.setScreen(parent);
+        }
     }
 
     @Override

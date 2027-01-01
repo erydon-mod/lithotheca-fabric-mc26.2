@@ -12,7 +12,6 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 import net.minecraft.world.item.GameMasterBlockItem;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
@@ -235,9 +234,8 @@ public final class RackNetworking {
 
     private static boolean canGrant(ServerPlayer player, ItemStack stack) {
         Item item = stack.getItem();
-        // These three ordinary BlockItems are also restricted to vanilla's Operator Utilities tab.
         boolean operatorOnly = item instanceof GameMasterBlockItem
-                || item == Items.BARRIER || item == Items.LIGHT || item == Items.STRUCTURE_VOID;
+                || CatalogueItems.isOperatorUtility(BuiltInRegistries.ITEM.getKey(item));
         return !operatorOnly || player.canUseGameMasterBlocks();
     }
 

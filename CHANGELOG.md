@@ -1,3 +1,18 @@
+# Lithotheca 1.1.0
+
+### Returning to your last search
+
+Reopening the picker restores your mode, search, filters and scroll position. Lithotheca remembers Shapes or Textures, the preview and Hide duplicates until you leave the world. Click the current mode again to reset its filters.
+Browse stays in Browse even when you aim at a new block. Match updates for the new target, or switches to Browse when you aim at air. Nearby checks the surrounding blocks each time you reopen it.
+
+### Finding the Debug Stick and hidden blocks
+
+Search for "debug stick" in Browse to find the Debug Stick. Search for "hidden" to see it alongside the Minecart with Command Block, Barrier, Light and Petrified Oak Slab. Operator permission is still required to take items from Operator Utilities.
+
+### Clearing the search box
+
+Click the × on the right of the search box to clear the text without changing your mode or filters. Results update immediately, and the box is ready for you to type again.
+
 # Lithotheca 1.0.2 for Fabric 26.2
 
 - Ported the Creative picker, extra hotbar slots and multiplayer storage to Minecraft 26.2 and Java 25.
